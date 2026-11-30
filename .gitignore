@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+.env
+.env.*
+output_wavs/*
+!output_wavs/.gitkeep
+*.wav
+job.json
+submission.json
+catalog.json
+config.local.json

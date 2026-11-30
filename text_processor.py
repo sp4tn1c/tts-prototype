@@ -1,0 +1,60 @@
+"""Подстановка словарных ударений и подготовка разметки для Vosk."""
+import json
+import re
+from pathlib import Path
+from normalizers import normalize_text
+
+
+DICTIONARY_PATH = Path(__file__).with_name("dictionaries")
+ACCENT = "\u0301"
+VOWELS = "аеёиоуыэюяАЕЁИОУЫЭЮЯ"
+# Дефисное слово считаем целиком, чтобы не менять часть названия.
+WORD = re.compile(r"[А-Яа-яЁё+\u0301]+(?:[-‑][А-Яа-яЁё+\u0301]+)*")
+
+
+def load_dictionary(path=DICTIONARY_PATH):
+    """Прочитать словарь и проверить, что он меняет только ударения."""
+    path = Path(path)
+    if path.is_dir():
+        result = {}
+        # Явный список: черновики не подключаются случайно.
+        # Формы и пользовательские исправления имеют приоритет.
+        for name in ("city_forms.json",):
+            result.update(load_dictionary(path / name))
+        return result
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError("Словарь должен быть JSON-объектом: слово → слово с ударением.")
+    result = {}
+    for word, stressed in data.items():
+        if not isinstance(word, str) or not isinstance(stressed, str):
+            raise ValueError("Ключи и значения словаря должны быть строками.")
+        if (not word or not WORD.fullmatch(word) or "+" in word or ACCENT in word
+                or stressed.replace(ACCENT, "").casefold() != word.casefold()):
+            raise ValueError(f"Некорректная запись словаря: {word!r}")
+        for index, char in enumerate(stressed):
+            if char == ACCENT and (index == 0 or stressed[index - 1] not in VOWELS):
+                raise ValueError(f"Ударение должно стоять после гласной: {word}")
+        result[word.casefold()] = stressed
+    return result
+
+
+def prepare_text(text, dictionary_path=DICTIONARY_PATH):
+    """Сохранить ручные ударения, добавить словарные и перевести их в плюс."""
+    text = normalize_text(text)
+    dictionary = load_dictionary(dictionary_path)
+
+    def replace_word(match):
+        original = match.group()
+        # Ручная разметка пользователя важнее словаря.
+        if "+" in original or ACCENT in original:
+            return original
+        stressed = dictionary.get(original.casefold())
+        if stressed is None:
+            return original
+        # Переносим только знаки ударения, сохраняя исходный регистр букв.
+        letters = iter(original)
+        return "".join(ACCENT if char == ACCENT else next(letters) for char in stressed)
+
+    marked = WORD.sub(replace_word, text)
+    return re.sub(f"([{VOWELS}]){ACCENT}", r"+\1", marked)
