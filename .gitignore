@@ -12,3 +12,4 @@ job.json
 submission.json
 catalog.json
 config.local.json
+!examples/*.wav
