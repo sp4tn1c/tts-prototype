@@ -1,5 +1,6 @@
 """Правила для числовых полей аэропортовых объявлений. Без зависимостей."""
 import re
+from airport_rules import clean_input, expand_airport_fields
 from abbreviations import expand_abbreviations, load_abbreviations
 
 ONES = 'ноль один два три четыре пять шесть семь восемь девять'.split()
@@ -40,11 +41,13 @@ def genitive(n):
         return GEN_ONES[n]
     if n < 20:
         return GEN_TEENS[n - 10]
-    tens = {20: 'двадцати', 30: 'тридцати', 40: 'сорока', 50: 'пятидесяти'}
+    tens = {20: 'двадцати', 30: 'тридцати', 40: 'сорока', 50: 'пятидесяти', 60: 'шестидесяти', 70: 'семидесяти', 80: 'восьмидесяти', 90: 'девяноста'}
     return tens[n // 10 * 10] + (' ' + GEN_ONES[n % 10] if n % 10 else '')
 
 
 def normalize_text(text):
+    text = clean_input(text)
+    text = expand_airport_fields(text, number, genitive, unit)
     # Точку не считаем разделителем времени: 13.55 может быть другим числом.
     def time_words(match):
         prep = match['prep'] or ''

@@ -11,6 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 from text_processor import prepare_text
+from airport_rules import find_warnings
 
 OUTPUT_DIR = Path(__file__).resolve().parent / "output_wavs"
 
@@ -77,6 +78,8 @@ def main():
             parser.error("После добавления ударений текст превышает 1000 символов.")
         print(f"Исходный текст: {args.text}")
         print(f"Текст для сервера: {text}")
+        for warning in find_warnings(text):
+            print(f"Предупреждение: {warning}", file=sys.stderr)
         if args.preview:
             return
         payload = {
