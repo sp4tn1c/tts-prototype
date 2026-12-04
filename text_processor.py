@@ -3,6 +3,7 @@ import json
 import re
 from pathlib import Path
 from normalizers import normalize_text
+from video_rules import expand_video_quantities, extract_dialogue
 
 
 DICTIONARY_PATH = Path(__file__).with_name("dictionaries")
@@ -39,9 +40,11 @@ def load_dictionary(path=DICTIONARY_PATH):
     return result
 
 
-def prepare_text(text, dictionary_path=DICTIONARY_PATH):
+def prepare_text(text, dictionary_path=DICTIONARY_PATH, *, video=False):
     """Сохранить ручные ударения, добавить словарные и перевести их в плюс."""
     text = normalize_text(text)
+    if video:
+        text = expand_video_quantities(text)
     dictionary = load_dictionary(dictionary_path)
 
     def replace_word(match):
@@ -58,3 +61,8 @@ def prepare_text(text, dictionary_path=DICTIONARY_PATH):
 
     marked = WORD.sub(replace_word, text)
     return re.sub(f"([{VOWELS}]){ACCENT}", r"+\1", marked)
+
+
+def prepare_video_text(text):
+    dialogue, timecodes = extract_dialogue(text)
+    return prepare_text(dialogue, video=True), timecodes

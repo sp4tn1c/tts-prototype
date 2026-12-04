@@ -3,14 +3,18 @@ import json
 import re
 from pathlib import Path
 
-PATH = Path(__file__).with_name('dictionaries') / 'abbreviations.json'
+DICTIONARIES = Path(__file__).with_name('dictionaries')
+
+
+def load_mapping(filename):
+    data = json.loads((DICTIONARIES / filename).read_text(encoding='utf-8-sig'))
+    if not isinstance(data, dict) or any(not isinstance(k, str) or not k or not isinstance(v, str) or not v.strip() for k, v in data.items()):
+        raise ValueError(f'{filename}: ожидается словарь непустых строк.')
+    return data
 
 
 def load_abbreviations():
-    data = json.loads(PATH.read_text(encoding='utf-8-sig'))
-    if not isinstance(data, dict) or any(not isinstance(k, str) or not k or not isinstance(v, str) or not v.strip() for k, v in data.items()):
-        raise ValueError('Словарь сокращений должен содержать непустые строки: сокращение → произношение.')
-    return data
+    return load_mapping("abbreviations.json")
 
 
 def expand_abbreviations(text, dictionary=None):
