@@ -52,6 +52,4 @@ python3 tts_client.py synthesize --model-id lab:vosk-ru-0.9 --text 'Начина
 
 Запись сохраняется в `output_wavs/female_0_demo.wav`. Для выбора другого голоса передайте его ID через `--speaker`.
 
-## Пример озвучки
 
-[Длинное тестовое объявление](examples/announcement_test1.wav) — демонстрационная запись результата синтеза.
