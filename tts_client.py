@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 from text_processor import prepare_text, prepare_video_text
 from scene_output import save_scene
 from airport_rules import find_warnings
-from audio_assembler import assemble_wavs
+from audio_assembler import assemble_wavs, trim_leading_silence
 from text_segments import TEXT_LIMIT, split_text
 
 OUTPUT_DIR = Path(__file__).resolve().parent / "output_wavs"
@@ -111,9 +111,11 @@ def synthesize_chunks(base_url, payload, chunks, *, wait_timeout=300, pause_ms=3
         for chunk in chunks
     ]
     if len(rendered) == 1:
-        job_id, audio = rendered[0]
-        return audio, [job_id]
-    audio = assemble_wavs((audio for _, audio in rendered), pause_ms)
+        audio = rendered[0][1]
+    else:
+        audio = assemble_wavs((audio for _, audio in rendered), pause_ms)
+    if payload.get("model_id") == DEFAULT_MODEL:
+        audio = trim_leading_silence(audio)
     return audio, [job_id for job_id, _ in rendered]
 
 

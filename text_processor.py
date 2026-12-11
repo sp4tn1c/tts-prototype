@@ -13,7 +13,7 @@ VOWELS = "аеёиоуыэюяАЕЁИОУЫЭЮЯ"
 WORD = re.compile(r"[А-Яа-яЁё+\u0301]+(?:[-‑][А-Яа-яЁё+\u0301]+)*")
 
 
-def load_dictionary(path=DICTIONARY_PATH):
+def load_dictionary(path=DICTIONARY_PATH, *, phrases=False):
     """Прочитать словарь и проверить, что он меняет только ударения."""
     path = Path(path)
     if path.is_dir():
@@ -30,7 +30,8 @@ def load_dictionary(path=DICTIONARY_PATH):
     for word, stressed in data.items():
         if not isinstance(word, str) or not isinstance(stressed, str):
             raise ValueError("Ключи и значения словаря должны быть строками.")
-        if (not word or not WORD.fullmatch(word) or "+" in word or ACCENT in word
+        parts = word.split(" ") if phrases else [word]
+        if (not all(WORD.fullmatch(part) for part in parts) or "+" in word or ACCENT in word
                 or stressed.replace(ACCENT, "").casefold() != word.casefold()):
             raise ValueError(f"Некорректная запись словаря: {word!r}")
         for index, char in enumerate(stressed):
@@ -40,12 +41,32 @@ def load_dictionary(path=DICTIONARY_PATH):
     return result
 
 
+def copy_stress(original, stressed):
+    letters = iter(original)
+    return "".join(ACCENT if char == ACCENT else next(letters) for char in stressed)
+
+
+def apply_phrase_stress(text, path):
+    if not path.is_file():
+        return text
+    phrases = load_dictionary(path, phrases=True)
+    if not phrases:
+        return text
+    alternatives = "|".join(re.escape(key) for key in sorted(phrases, key=len, reverse=True))
+    # Уже размеченные слова не совпадают с ключами, в том числе на границах фразы.
+    pattern = rf"(?<![\w+{ACCENT}])(?:{alternatives})(?![\w+{ACCENT}])"
+    return re.sub(pattern, lambda match: copy_stress(
+        match.group(), phrases[match.group().casefold()]
+    ), text, flags=re.IGNORECASE)
+
+
 def prepare_text(text, dictionary_path=DICTIONARY_PATH, *, video=False):
     """Сохранить ручные ударения, добавить словарные и перевести их в плюс."""
     text = normalize_text(text)
     if video:
         text = expand_video_quantities(text)
     dictionary = load_dictionary(dictionary_path)
+    text = apply_phrase_stress(text, Path(dictionary_path) / "phrase_stress.json")
 
     def replace_word(match):
         original = match.group()
@@ -56,8 +77,7 @@ def prepare_text(text, dictionary_path=DICTIONARY_PATH, *, video=False):
         if stressed is None:
             return original
         # Переносим только знаки ударения, сохраняя исходный регистр букв.
-        letters = iter(original)
-        return "".join(ACCENT if char == ACCENT else next(letters) for char in stressed)
+        return copy_stress(original, stressed)
 
     marked = WORD.sub(replace_word, text)
     return re.sub(f"([{VOWELS}]){ACCENT}", r"+\1", marked)
