@@ -14,7 +14,7 @@
     h2 { font-size: 1.15rem; margin: 0; }
     form, #result { padding: clamp(16px, 4vw, 30px); border: 1px solid #d1dbd1; border-radius: 18px; background: #fff; }
     label { display: block; font-weight: 650; margin-bottom: 5px; }
-    textarea, select { font: inherit; color: inherit; background: #fff; border: 1px solid #82938d; border-radius: 8px; padding: 10px 12px; }
+    textarea, select, input[type=number] { font: inherit; color: inherit; background: #fff; border: 1px solid #82938d; border-radius: 8px; padding: 10px 12px; }
     textarea { display: block; width: 100%; min-height: 190px; resize: vertical; }
     select { max-width: 100%; }
     .mode { margin-bottom: 1.1rem; }
@@ -29,6 +29,16 @@
     #status[data-error="true"] { color: #9b2720; }
     #result { margin-top: 16px; }
     audio { display: block; width: 100%; margin-top: 14px; }
+    details { border-top: 1px solid #dce5df; margin-top: 18px; padding-top: 14px; }
+    summary { cursor: pointer; color: #17463b; font-weight: 650; }
+    .grid, dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 14px; margin: 14px 0; }
+    .grid input, .grid select { width: 100%; margin-top: 5px; font-weight: 400; }
+    input[type=checkbox] { width: 18px; height: 18px; vertical-align: middle; accent-color: #17463b; }
+    small, dt { color: #50665e; font-size: .88rem; }
+    dd { margin: 0; font-weight: 600; }
+    #prepared, #hash { white-space: pre-wrap; overflow-wrap: anywhere; display: block; margin-top: 10px; }
+    #hash { font-size: .85rem; }
+    .downloads { display: flex; flex-wrap: wrap; gap: 8px; }
     :focus-visible { outline: 3px solid #367e69; outline-offset: 3px; }
   </style>
 </head>
@@ -45,6 +55,30 @@
       </div>
       <label for="text">Текст для озвучки</label>
       <textarea id="text" required placeholder="Рейс SU1204 из Череповца. Посадка у выхода A06."></textarea>
+      <details id="settings">
+        <summary>Параметры генерации</summary>
+        <div class="grid">
+          <label>Голос
+            <select id="speaker">
+              <option value="0">female_0</option><option value="1">female_1</option>
+              <option value="2">female_2</option><option value="3">male_0</option>
+              <option value="4">male_1</option>
+            </select>
+          </label>
+          <label>Темп речи
+            <input id="rate" type="number" min="0.7" max="1.3" step="0.05" value="1" required>
+          </label>
+          <label>Пауза, мс
+            <input id="pause" type="number" min="0" max="5000" value="300" required>
+          </label>
+          <label id="scene-field" hidden>Номер сцены
+            <input id="scene" type="number" min="1" max="9007199254740991" placeholder="Необязательно" disabled>
+          </label>
+        </div>
+        <label><input id="split" type="checkbox"> Озвучивать каждое предложение отдельно</label>
+        <small>Пауза действует только между фрагментами. По умолчанию текст делится при превышении 1000 символов.</small>
+        <p id="scene-note" hidden><small>Если указать номер сцены, WAV и JSON сохранятся на сервере оболочки. Повторная озвучка создаст новую версию.</small></p>
+      </details>
       <div class="actions">
         <button type="submit" id="submit">Озвучить</button>
         <p id="status" role="status" aria-live="polite"></p>
@@ -53,9 +87,19 @@
     <section id="result" aria-labelledby="result-title" hidden>
       <div class="result-header">
         <h2 id="result-title">Готовая запись</h2>
-        <a class="download" id="download" download="ozvuchka.wav">Скачать WAV</a>
+        <div class="downloads">
+          <a class="download" id="download" download="ozvuchka.wav">Скачать WAV</a>
+          <a class="download" id="json-link" download="ozvuchka.json">Скачать JSON</a>
+        </div>
       </div>
       <audio id="player" controls preload="metadata" aria-label="Прослушать запись"></audio>
+      <dl id="facts"></dl>
+      <details>
+        <summary>Подготовленный текст и версия словарей</summary>
+        <p id="prepared"></p>
+        <small>Версия словарей</small>
+        <code id="hash"></code>
+      </details>
     </section>
   </main>
   <script>
@@ -67,7 +111,53 @@
     const result = document.querySelector('#result');
     const player = document.querySelector('#player');
     const download = document.querySelector('#download');
-    let audioUrl;
+    const get = id => document.getElementById(id);
+    const scene = get('scene');
+    const jsonLink = get('json-link');
+    function updateMode() {
+      const video = mode.value === 'video';
+      scene.disabled = !video;
+      get('scene-field').hidden = get('scene-note').hidden = !video;
+      text.placeholder = video ? '[00:05] Откройте раздел [Отчёты].' : 'Рейс SU1204 из Череповца. Посадка у выхода A06.';
+    }
+    mode.addEventListener('change', updateMode);
+    updateMode();
+    form.addEventListener('invalid', event => {
+      if (get('settings').contains(event.target)) get('settings').open = true;
+    }, true);
+
+    function showRecording(audio, jsonFile, meta) {
+      const facts = get('facts');
+      facts.replaceChildren();
+      for (const [label, value] of [
+        ['Модель', 'Vosk TTS ru ' + meta.model_version], ['Голос', meta.voice],
+        ['Темп речи', meta.speech_rate.toLocaleString('ru-RU')],
+        ['Длительность', meta.duration_seconds.toLocaleString('ru-RU', {maximumFractionDigits: 3}) + ' с'],
+        ['Фрагментов', meta.fragments.length],
+        ['Заданная пауза', meta.pause_count ? meta.pause_ms + ' мс' : 'Нет стыков'],
+        ['Дата и время', new Date(meta.generated_at).toLocaleString('ru-RU')]
+      ]) {
+        const group = document.createElement('div');
+        const title = document.createElement('dt');
+        const detail = document.createElement('dd');
+        title.textContent = label;
+        detail.textContent = value;
+        group.append(title, detail);
+        facts.append(group);
+      }
+      get('result-title').textContent = meta.scene_number
+        ? 'Сцена ' + meta.scene_number + ' · версия ' + meta.version : 'Готовая запись';
+      get('prepared').textContent = meta.prepared_text;
+      get('hash').textContent = meta.dictionary_version;
+      for (const link of [download, jsonLink]) {
+        if (link.href) URL.revokeObjectURL(link.href);
+      }
+      player.src = download.href = URL.createObjectURL(audio);
+      download.download = meta.wav_path;
+      jsonLink.href = URL.createObjectURL(jsonFile);
+      jsonLink.download = meta.wav_path.replace(/\.wav$/, '.json');
+      result.hidden = false;
+    }
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -85,19 +175,21 @@
       try {
         const response = await fetch('/api/synthesize', {
           method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({text: text.value, mode: mode.value})
+          headers: {'Content-Type': 'application/json', 'Accept': 'multipart/form-data'},
+          body: JSON.stringify({
+            text: text.value, mode: mode.value, speaker: get('speaker').value,
+            speech_rate: get('rate').valueAsNumber, pause_ms: get('pause').valueAsNumber,
+            split: get('split').checked,
+            scene: scene.disabled || !scene.value ? null : scene.valueAsNumber
+          })
         });
         if (!response.ok) {
           const problem = await response.json().catch(() => ({}));
           throw new Error(problem.error || 'Сервер не смог озвучить текст.');
         }
-        const nextUrl = URL.createObjectURL(await response.blob());
-        player.src = nextUrl;
-        download.href = nextUrl;
-        if (audioUrl) URL.revokeObjectURL(audioUrl);
-        audioUrl = nextUrl;
-        result.hidden = false;
+        const files = await response.formData();
+        const jsonFile = files.get('metadata');
+        showRecording(files.get('audio'), jsonFile, JSON.parse(await jsonFile.text()));
         status.textContent = 'Запись готова.';
       } catch (error) {
         status.dataset.error = 'true';

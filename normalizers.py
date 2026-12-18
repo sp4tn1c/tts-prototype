@@ -7,6 +7,10 @@ ONES = 'ноль один два три четыре пять шесть сем�
 TEENS = 'десять одиннадцать двенадцать тринадцать четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать'.split()
 TENS = ['', '', 'двадцать', 'тридцать', 'сорок', 'пятьдесят', 'шестьдесят', 'семьдесят', 'восемьдесят', 'девяносто']
 HUNDREDS = ['', 'сто', 'двести', 'триста', 'четыреста', 'пятьсот', 'шестьсот', 'семьсот', 'восемьсот', 'девятьсот']
+GEN_HUNDREDS = (
+    "", "ста", "двухсот", "трёхсот", "четырёхсот", "пятисот",
+    "шестисот", "семисот", "восьмисот", "девятисот",
+)
 GEN_ONES = 'нуля одного двух трёх четырёх пяти шести семи восьми девяти'.split()
 GEN_TEENS = 'десяти одиннадцати двенадцати тринадцати четырнадцати пятнадцати шестнадцати семнадцати восемнадцати девятнадцати'.split()
 
@@ -36,7 +40,12 @@ def number(n, feminine=False):
 
 
 def genitive(n):
-    """Родительный падеж для часов и минут (0–59)."""
+    """Родительный падеж для времени и диапазонов номеров."""
+    if not 0 <= n <= 999:
+        raise ValueError("Ожидается число от 0 до 999.")
+    if n >= 100:
+        hundreds, rest = divmod(n, 100)
+        return GEN_HUNDREDS[hundreds] + (' ' + genitive(rest) if rest else '')
     if n < 10:
         return GEN_ONES[n]
     if n < 20:
@@ -95,18 +104,20 @@ def normalize_text(text):
     text = expand_abbreviations(text, load_abbreviations())
     airline_codes = load_mapping("airline_codes.json")
     known_codes = '|'.join(re.escape(key) for key in sorted(airline_codes, key=len, reverse=True))
-    optional_code = rf'(?:(?P<code>{known_codes})\s*)?' if known_codes else ''
+    flight_digits = r'(?P<digits>[0-9]{1,4})(?!\w|[.,:]\d|\s*[-‐‑–—]\s*\d|[-‐‑][A-Za-z])'
+
     def identifier(match):
         digits = match['digits']
-        if len(digits) == 4 and match['prefix'].lower().startswith('рейс'):
+        if len(digits) == 4:
             spoken = identifier_words(digits[:2]) + ' ' + identifier_words(digits[2:])
         else:
             spoken = identifier_words(digits)
         code = match.groupdict().get('code')
-        airline = airline_codes[code.upper()] + ' ' if code else ''
-        return match['prefix'] + airline + spoken
+        return airline_codes[code.upper()] + ' ' + spoken if code else match['prefix'] + spoken
 
-    text = re.sub(r'(?P<prefix>\bрейс(?:а|у|ом|е|ы|ов)?\s+(?:номер\s*)?'
-                  + r')' + optional_code + r'(?P<digits>[0-9]{1,4})(?!\w|[.,:]\d|\s*[-–—]\s*\w)',
-                  identifier, text, flags=re.I)
-    return text
+    # Известный код сам указывает на рейс. Для голых цифр нужен контекст.
+    if known_codes:
+        coded = rf'\b(?P<code>{known_codes})\s*(?:[-‐‑–]\s*)?'
+        text = re.sub(coded + flight_digits, identifier, text, flags=re.I)
+    prefix = r'(?P<prefix>\bрейс(?:а|у|ом|е|ы|ов)?\s+(?:номер\s*)?)'
+    return re.sub(prefix + flight_digits, identifier, text, flags=re.I)

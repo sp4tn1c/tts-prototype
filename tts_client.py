@@ -10,14 +10,17 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
-from text_processor import prepare_text, prepare_video_text
-from scene_output import save_scene
+from text_processor import DICTIONARY_PATH, prepare_text, prepare_video_text
+from scene_output import dictionary_snapshot, save_scene
 from airport_rules import find_warnings
-from audio_assembler import assemble_wavs, trim_leading_silence
+from audio_assembler import assemble_wavs
 from text_segments import TEXT_LIMIT, split_text
 
 OUTPUT_DIR = Path(__file__).resolve().parent / "output_wavs"
 DEFAULT_MODEL = "lab:vosk-ru-0.9"
+# Голоса из каталога Vosk ru 0.9. Сцены доступны только для этой модели.
+VOSK_VOICES = {"0": "female_0", "1": "female_1", "2": "female_2",
+               "3": "male_0", "4": "male_1"}
 
 
 def configured_base_url():
@@ -110,13 +113,35 @@ def synthesize_chunks(base_url, payload, chunks, *, wait_timeout=300, pause_ms=3
         synthesize_part(base_url, {**payload, "text": chunk}, wait_timeout)
         for chunk in chunks
     ]
-    if len(rendered) == 1:
+    vosk = payload.get("model_id") == DEFAULT_MODEL
+    if len(rendered) == 1 and not vosk:
         audio = rendered[0][1]
     else:
-        audio = assemble_wavs((audio for _, audio in rendered), pause_ms)
-    if payload.get("model_id") == DEFAULT_MODEL:
-        audio = trim_leading_silence(audio)
+        audio = assemble_wavs((audio for _, audio in rendered), pause_ms, trim_edges=vosk)
     return audio, [job_id for job_id, _ in rendered]
+
+
+def generation_metadata(original, payload, chunks, job_ids, timecodes, snapshot, split, pause_ms):
+    """Общие настройки результата для терминала и браузера."""
+    return {
+        "original_text": original,
+        "prepared_text": payload["text"],
+        "timecodes": timecodes,
+        **snapshot,
+        "model_id": payload["model_id"],
+        "model_version": payload["model_id"].rsplit("-", 1)[-1],
+        "speaker": payload["speaker"],
+        "voice": VOSK_VOICES.get(payload["speaker"], payload["speaker"]),
+        "speech_rate": payload["parameters"]["speech_rate"],
+        "generation_settings": {k: v for k, v in payload.items() if k != "text"},
+        "split": split,
+        "requested_pause_ms": pause_ms,
+        "pause_count": len(chunks) - 1,
+        "job_id": job_ids[0],
+        "job_ids": job_ids,
+        "fragments": chunks,
+        "pause_ms": pause_ms if len(chunks) > 1 else 0,
+    }
 
 
 def main():
@@ -177,7 +202,11 @@ def main():
         if args.video:
             if args.model_id != "lab:vosk-ru-0.9":
                 parser.error("Режим --video сейчас поддерживает Vosk 0.9.")
+            if scene is not None:
+                snapshot = dictionary_snapshot(DICTIONARY_PATH)
             text, timecodes = prepare_video_text(args.text)
+            if scene is not None and snapshot != dictionary_snapshot(DICTIONARY_PATH):
+                parser.error("Словари изменились во время обработки. Повторите озвучку.")
             if timecodes:
                 print("Таймкоды: " + ", ".join(timecodes))
         else:
@@ -210,17 +239,9 @@ def main():
             if scene is None:
                 save_wav(raw_audio, args.output)
             else:
-                wav_path, json_path, metadata = save_scene(raw_audio, OUTPUT_DIR, scene, {
-                    "original_text": args.text,
-                    "prepared_text": text,
-                    "timecodes": timecodes,
-                    "model_id": args.model_id,
-                    "speaker": args.speaker,
-                    "job_id": job_ids[0],
-                    "job_ids": job_ids,
-                    "fragments": chunks,
-                    "pause_ms": args.pause_ms if len(chunks) > 1 else 0,
-                })
+                details = generation_metadata(args.text, payload, chunks, job_ids, timecodes,
+                                              snapshot, args.split, args.pause_ms)
+                wav_path, json_path, metadata = save_scene(raw_audio, OUTPUT_DIR, scene, details)
                 print(f"WAV сохранён: {wav_path} ({metadata['duration_seconds']:.2f} с)")
                 print(f"Метаданные сохранены: {json_path}")
             return

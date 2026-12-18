@@ -2,8 +2,10 @@
 import json
 import re
 from pathlib import Path
+from abbreviations import load_mapping
 from normalizers import normalize_text
-from video_rules import expand_video_quantities, extract_dialogue
+from number_normalizer import expand_video_quantities
+from video_rules import extract_dialogue
 
 
 DICTIONARY_PATH = Path(__file__).with_name("dictionaries")
@@ -60,12 +62,69 @@ def apply_phrase_stress(text, path):
     ), text, flags=re.IGNORECASE)
 
 
+def repair_mixed_names(text, dictionary, *, marked_only=False):
+    """Заменять похожие буквы только в известных словоформах городов."""
+    pairs = load_mapping("letter_lookalikes.json")
+    for latin, russian in pairs.items():
+        if not re.fullmatch('[A-ZË]', latin) or not re.fullmatch('[А-ЯЁ]', russian):
+            raise ValueError(f"Проверьте соответствие букв {latin!r} → {russian!r}")
+    table = str.maketrans({**pairs, **{k.lower(): v.lower() for k, v in pairs.items()}})
+
+    def repair(match):
+        word = match.group()
+        if marked_only and "+" not in word and ACCENT not in word:
+            return word
+        if not re.search('[А-Яа-яЁё]', word) or not re.search('[A-Za-zËë]', word):
+            return word
+        fixed = word.translate(table)
+        key = fixed.replace('+', '').replace(ACCENT, '').casefold()
+        if key in dictionary:
+            return fixed
+        raise ValueError(f"Смешаны кириллица и латиница в слове «{word}». "
+                         "Исправьте написание перед озвучкой.")
+
+    return STRESS_TOKEN.sub(repair, text)
+
+
+STRESS_TOKEN = re.compile(r"[\w+\u0301]+(?:[-‑][\w+\u0301]+)*")
+
+
+def validate_stress(text):
+    """Проверить синтаксис разметки, сохраняя выбор ударного слога оператором."""
+    if "+" not in text and ACCENT not in text:
+        return
+    for match in STRESS_TOKEN.finditer(text):
+        word = match.group()
+        if "+" not in word and ACCENT not in word:
+            continue
+        for part in re.split("[-‑]", word):
+            if part.count("+") + part.count(ACCENT) > 1:
+                raise ValueError(f"Ошибка ударения в «{word}». Оставьте одно ударение "
+                                 "в каждой части слова и используйте только один способ разметки.")
+            if "+" in part:
+                pos = part.index("+") + 1
+                if pos == len(part) or part[pos] not in VOWELS:
+                    raise ValueError(f"Ошибка ударения в «{word}». Поставьте «+» "
+                                     "непосредственно перед гласной, например «Т+ула».")
+            if ACCENT in part:
+                pos = part.index(ACCENT)
+                if pos == 0 or part[pos - 1] not in VOWELS:
+                    raise ValueError(f"Ошибка ударения в «{word}». Поставьте знак U+0301 "
+                                     "сразу после гласной, например «Ту́ла».")
+
+
 def prepare_text(text, dictionary_path=DICTIONARY_PATH, *, video=False):
     """Сохранить ручные ударения, добавить словарные и перевести их в плюс."""
+    # Проверяем до преобразования кодов и чисел, чтобы показать исходное слово.
+    dictionary = load_dictionary(dictionary_path)
+    if "+" in text or ACCENT in text:
+        # В размеченном названии ударная гласная тоже может быть латинской.
+        text = repair_mixed_names(text, dictionary, marked_only=True)
+        validate_stress(text)
     text = normalize_text(text)
     if video:
         text = expand_video_quantities(text)
-    dictionary = load_dictionary(dictionary_path)
+    text = repair_mixed_names(text, dictionary)
     text = apply_phrase_stress(text, Path(dictionary_path) / "phrase_stress.json")
 
     def replace_word(match):
@@ -80,6 +139,7 @@ def prepare_text(text, dictionary_path=DICTIONARY_PATH, *, video=False):
         return copy_stress(original, stressed)
 
     marked = WORD.sub(replace_word, text)
+    validate_stress(marked)
     return re.sub(f"([{VOWELS}]){ACCENT}", r"+\1", marked)
 
 

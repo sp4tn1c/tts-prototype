@@ -1,15 +1,17 @@
 """Страница синтеза речи для локального запуска или внутреннего прокси."""
 import argparse
 import json
+import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from airport_rules import find_warnings
-from audio_assembler import read_pcm
-from text_processor import prepare_text, prepare_video_text
+from scene_output import dictionary_snapshot, recording_metadata, save_scene
+from text_processor import DICTIONARY_PATH, prepare_text, prepare_video_text
 from text_segments import split_text
-from tts_client import configured_base_url, synthesis_payload, synthesize_chunks
+from tts_client import (OUTPUT_DIR, VOSK_VOICES, configured_base_url, generation_metadata,
+                        synthesis_payload, synthesize_chunks)
 
 
 PAGE = Path(__file__).with_name("web_interface.html")
@@ -34,6 +36,42 @@ def parse_origin(value):
     if port is not None and port != default_port:
         host += f":{port}"
     return f"{url.scheme}://{host}", host
+
+
+def web_options(data):
+    speaker = data.get("speaker", "0")
+    rate = data.get("speech_rate", 1.0)
+    split = data.get("split", False)
+    pause = data.get("pause_ms", 300)
+    scene = data.get("scene")
+    if not isinstance(speaker, str) or speaker not in VOSK_VOICES:
+        raise ValueError("Выберите голос из списка.")
+    if type(rate) not in (int, float) or not 0.7 <= rate <= 1.3 or abs(round(rate*20) - rate*20) > 1e-8:
+        raise ValueError("Темп речи должен быть от 0,7 до 1,3 с шагом 0,05.")
+    if type(split) is not bool:
+        raise ValueError("Проверьте настройку разделения предложений.")
+    if type(pause) is not int or not 0 <= pause <= 5000:
+        raise ValueError("Пауза должна быть от 0 до 5000 мс.")
+    if scene is not None and (data.get("mode") != "video" or type(scene) is not int
+                              or not 1 <= scene <= 9007199254740991):
+        raise ValueError("Для ролика укажите целый положительный номер сцены.")
+    return speaker, rate, split, pause, scene
+
+
+def result_parts(raw, metadata):
+    """Один HTTP-ответ для пары файлов, без публичных ссылок на записи."""
+    boundary = secrets.token_hex(24)
+    body = bytearray()
+    for name, kind, content in (
+        ("metadata", "application/json", json.dumps(metadata, ensure_ascii=False, indent=2).encode()),
+        ("audio", "audio/wav", raw),
+    ):
+        body.extend((f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; '
+                     f'filename="{name}"\r\nContent-Type: {kind}\r\n\r\n').encode())
+        body.extend(content)
+        body.extend(b"\r\n")
+    body.extend(f"--{boundary}--\r\n".encode())
+    return f"multipart/form-data; boundary={boundary}", body
 
 
 class VoiceHandler(BaseHTTPRequestHandler):
@@ -89,9 +127,12 @@ class VoiceHandler(BaseHTTPRequestHandler):
         try:
             if not isinstance(data, dict) or not isinstance(data.get("text"), str):
                 raise ValueError("Введите текст для озвучки.")
+            speaker, rate, split, pause, scene = web_options(data)
+            snapshot = dictionary_snapshot(DICTIONARY_PATH)
+            timecodes = []
             mode = data.get("mode", "airport")
             if mode == "video":
-                text, _ = prepare_video_text(data["text"])
+                text, timecodes = prepare_video_text(data["text"])
             elif mode == "airport":
                 text = prepare_text(data["text"])
             else:
@@ -99,14 +140,27 @@ class VoiceHandler(BaseHTTPRequestHandler):
             warnings = find_warnings(text, include_caps=False)
             if warnings:
                 raise ValueError("\n".join(warnings))
-            chunks = split_text(text)
+            chunks = split_text(text, each_sentence=split)
+            if snapshot != dictionary_snapshot(DICTIONARY_PATH):
+                raise ValueError("Словари изменились во время обработки. Повторите озвучку.")
+        except OSError:
+            self.problem(500, "Не удалось прочитать словари.")
+            return
         except ValueError as error:
             self.problem(400, str(error))
             return
 
         try:
-            raw, _ = synthesize_chunks(self.server.tts_url, synthesis_payload(text), chunks)
-            read_pcm(raw)
+            payload = synthesis_payload(text, speaker=speaker, speech_rate=rate)
+            raw, ids = synthesize_chunks(self.server.tts_url, payload, chunks, pause_ms=pause)
+            details = generation_metadata(data["text"], payload, chunks, ids, timecodes,
+                                          snapshot, split, pause)
+            details["text_mode"] = mode
+            if scene is None:
+                metadata = recording_metadata(raw, details)
+                metadata["wav_path"] = "ozvuchka.wav"
+            else:
+                _, _, metadata = save_scene(raw, OUTPUT_DIR, scene, details)
         except (RuntimeError, OSError, ValueError) as error:
             if host in self.server.local_hosts:
                 self.problem(502, f"Озвучка не получилась. {error}")
@@ -114,7 +168,10 @@ class VoiceHandler(BaseHTTPRequestHandler):
                 self.log_error("TTS: %s", error)
                 self.problem(502, "Озвучка не получилась. Попробуйте позже или сообщите администратору.")
             return
-        self.respond(200, "audio/wav", raw)
+        if self.headers.get("Accept") == "multipart/form-data":
+            self.respond(200, *result_parts(raw, metadata))
+        else:
+            self.respond(200, "audio/wav", raw)
 
 
 class VoiceServer(ThreadingHTTPServer):

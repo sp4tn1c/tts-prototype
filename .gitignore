@@ -13,3 +13,5 @@ submission.json
 catalog.json
 config.local.json
 !examples/*.wav
+
+.video_deps/

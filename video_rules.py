@@ -1,22 +1,14 @@
-"""Извлечение реплик и чтение количеств в сценариях роликов."""
+"""Разметка реплик для роликов."""
 import re
-
-from normalizers import genitive, number, unit
 
 
 ANNOTATION = re.compile(r"\[([^\[\]\n]*)\]")
-TIMECODE = re.compile(r"(?:[0-9]{2,}:)?[0-9]{2}:[0-5][0-9]")
-QUANTITY = re.compile(
-    r"(?<![\w/+-])(?<![0-9][.,:])"
-    r"(?P<prep>(?:из|от|до|около|более|менее|без|после)\s+)?"
-    r"(?P<digits>0|[1-9][0-9]{0,3})\s+"
-    r"(?P<noun>заяв(?:ка|ки|ок)|заказ(?:а|ов)?|товар(?:а|ов)?|"
-    r"позици(?:я|и|й)|пользовател(?:ь|я|ей))\b",
-    re.IGNORECASE,
-)
-GEN_HUNDREDS = (
-    "", "ста", "двухсот", "трёхсот", "четырёхсот", "пятисот",
-    "шестисот", "семисот", "восьмисот", "девятисот",
+TIMECODE = re.compile(r"(?:[0-9]{2}:[0-5][0-9]|[0-9]{2}):[0-5][0-9]")
+# После таких слов скобки обычно содержат надпись интерфейса.
+UI_CONTEXT = re.compile(
+    r"\b(?:кнопк[аеиу]|раздел[ае]?|вкладк[ауеи]|значени[ея]|статус[ае]?|"
+    r"пункт[ае]?|меню|пол[ея]|окн[оеа]|ссылк[ауе]|параметр[ае]?|"
+    r"нажмите|выберите|откройте|введите|укажите|перейдите в|на|или|и)\s*$", re.I
 )
 
 
@@ -24,50 +16,28 @@ def extract_dialogue(text):
     """Вернуть реплику и таймкоды в порядке появления."""
     timecodes = []
 
-    def remove_annotation(match):
-        annotation = match[1].strip()
-        if TIMECODE.fullmatch(annotation):
-            timecodes.append(annotation)
-        return " "
+    def replace(match):
+        content = match[1].strip()
+        if TIMECODE.fullmatch(content):
+            timecodes.append(content)
+            return " "
+        tag, colon, body = content.partition(":")
+        if colon and body.strip():
+            if tag.strip().lower() == "монтаж":
+                return " "
+            if tag.strip().lower() == "текст":
+                return f"«{body.strip()}»"
+        if (content and not colon and not re.fullmatch(r"монтаж|пауза|музыка|смена кадра", content, re.I)
+                and UI_CONTEXT.search(text, 0, match.start())):
+            return f"«{content}»"
+        raise ValueError(f"Неясная пометка {match.group()}. Для озвучки используйте "
+                         "«кавычки» или [текст: ...], для комментария — [монтаж: ...].")
 
-    dialogue = ANNOTATION.sub(remove_annotation, text).strip()
+    dialogue = ANNOTATION.sub(replace, text).strip()
     if "[" in dialogue or "]" in dialogue:
         raise ValueError("Проверьте квадратные скобки в сценарии.")
+    dialogue = re.sub(r"[ \t]+([.,!?…:;])", r"\1", dialogue)
+    dialogue = re.sub(r"[ \t]+", " ", dialogue)
     if not dialogue:
         raise ValueError("В сценарии нет текста для озвучки.")
     return dialogue, timecodes
-
-
-def quantity_genitive(value, feminine):
-    if not value:
-        return genitive(value)
-    thousands, remainder = divmod(value, 1000)
-    hundreds, rest = divmod(remainder, 100)
-    parts = []
-    if thousands == 1:
-        parts.append("тысячи")
-    elif thousands:
-        parts.extend((genitive(thousands), "тысяч"))
-    if hundreds:
-        parts.append(GEN_HUNDREDS[hundreds])
-    if rest:
-        tail = genitive(rest)
-        if feminine and unit(rest, (True, False, False)):
-            tail = tail.removesuffix("одного") + "одной"
-        parts.append(tail)
-    return " ".join(parts)
-
-
-def expand_video_quantities(text):
-    def replace(match):
-        noun = match["noun"]
-        feminine = noun.lower().startswith(("заяв", "позици"))
-        value = int(match["digits"])
-        if match["prep"]:
-            return f"{match['prep']}{quantity_genitive(value, feminine)} {noun}"
-        spoken = number(value, feminine=feminine)
-        if spoken.startswith("одна тысяча"):
-            spoken = spoken.removeprefix("одна ")
-        return f"{spoken} {noun}"
-
-    return QUANTITY.sub(replace, text)
